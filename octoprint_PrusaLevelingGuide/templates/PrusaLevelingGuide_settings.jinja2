@@ -1,19 +1,38 @@
 <h2>Prusa Leveling Guide</h2>
-<form class="form-horizontal">
-    <h3>GCODE for mesh leveling</h3>
-    <p>
-    Specify what command to use for mesh bed leveling
-    </p>
+<form class="form-horizontal" data-bind="with: settingsViewModel.settings.plugins.PrusaLevelingGuide">
     <div class="control-group">
-        <label class="control-label">Mesh Leveling Script</label>
+        <label class="control-label" for="plg-printer-family">Printer family</label>
         <div class="controls">
-            <textarea rows="4" class="block" data-bind="value: settingsViewModel.settings.plugins.PrusaLevelingGuide.mesh_gcode"></textarea>
+            <select id="plg-printer-family" class="input-block-level" data-bind="options: $root.printerFamilyOptions, optionsText: 'label', optionsValue: 'key', value: printer_family"></select>
+        </div>
+    </div>
+    <div class="control-group" data-bind="visible: printer_family() === 'custom'">
+        <label class="control-label" for="plg-report-format">Mesh report format</label>
+        <div class="controls">
+            <select id="plg-report-format" class="input-block-level" data-bind="value: report_profile">
+                <option value="">Choose your printer's model family</option>
+                <option value="mk3">MK3 / MK3S / MK3S+ (G81)</option>
+                <option value="mk35">MK3.5 / MK3.5S (G29 T1)</option>
+            </select>
         </div>
     </div>
     <div class="control-group">
-        <label class="control-label">Move gcode <small>(gcode used to move extruder and bed out of the way between adjustments)</small></label>
+        <label class="control-label" for="plg-mesh-script">Mesh leveling script</label>
         <div class="controls">
-            <input type="text" class="block" data-bind="value: settingsViewModel.settings.plugins.PrusaLevelingGuide.move_gcode" />
+            <!-- ko if: printer_family() === 'custom' -->
+            <textarea id="plg-mesh-script" rows="5" class="block" data-bind="textInput: mesh_gcode"></textarea>
+            <span class="help-block">Enter the homing and probing steps. The plugin adds the report command if your script omits it.</span>
+            <!-- /ko -->
+            <!-- ko ifnot: printer_family() === 'custom' -->
+            <textarea id="plg-mesh-script" rows="5" class="block" readonly data-bind="value: $root.presetPreview"></textarea>
+            <!-- /ko -->
+        </div>
+    </div>
+    <div class="control-group">
+        <label class="control-label" for="plg-move-script">Move after leveling</label>
+        <div class="controls">
+            <input id="plg-move-script" type="text" class="block" data-bind="value: move_gcode" />
+            <span class="help-block">G-code that moves the printhead and bed out of the way for adjustments.</span>
         </div>
     </div>
 </form>

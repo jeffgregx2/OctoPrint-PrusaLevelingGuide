@@ -34,13 +34,13 @@
 		 </div>
 	</div>
 	
-	<button class="btn btn-block control-box" data-bind="enable: controlViewModel.isOperational() && !controlViewModel.isPrinting() && loginStateViewModel.isUser() && !$root.isRunning(), click: function() { $root.beginAdjustment() }">Begin Adjusting</button>
+	<button class="btn btn-block control-box" data-bind="enable: canControl() && !isRunning(), click: function() { $root.beginAdjustment() }">Begin Adjusting</button>
 	
 	<h3 align="center"><strong data-bind="text: currentStatus"></strong></h3>
 	<div class="btn-toolbar pull-left">
 	  <div class="btn-group"> 
-	    <a class="btn" data-bind="click: $root.switchToTable(), css: { 'btn-primary': viewType() == 'table' }"><i class="fa fa-table"></i></a>
-		<a class="btn" data-bind="click: $root.switchToBed(), css: { 'btn-primary': viewType() == 'bed' }"><i class="fa fa-bed"></i></a>
+	    <a class="btn" data-bind="click: switchToTable, css: { 'btn-primary': viewType() == 'table' }"><i class="fa fa-table"></i></a>
+		<a class="btn" data-bind="click: switchToBed, css: { 'btn-primary': viewType() == 'bed' }"><i class="fa fa-bed"></i></a>
 	  </div>
 	</div>
 	<div class="btn-toolbar pull-right">
@@ -134,7 +134,7 @@
 
                        
     <div class="control-group">
-    	<button class="btn btn-block btn-primary" data-bind="enable: isPaused, click: function() { $root.sendLevelCommand() }">Continue <i class="fa fa-angle-double-right"></i></button>
+		<button class="btn btn-block btn-primary" data-bind="enable: isPaused() && canControl(), click: continueAdjustment"><span data-bind="text: failed() ? 'Retry' : 'Continue'"></span> <i class="fa fa-angle-double-right"></i></button>
 		<button class="btn btn-block btn-success" data-bind="enable: isPaused, click: function() { $root.finishedLeveling() }">Finished <i class="fa fa-check"></i></button>
     </div>
 </form>

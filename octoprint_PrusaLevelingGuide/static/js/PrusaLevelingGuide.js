@@ -122,7 +122,7 @@ $(function() {
 		self.loginStateViewModel = parameters[0];
 		self.settingsViewModel = parameters[1];
 		self.controlViewModel = parameters[2];
-		self.printerStateViewModel = parameters[3];
+		self.accessViewModel = parameters[3];
 		self.temperatureViewModel = parameters[4];
 		
 
@@ -144,7 +144,7 @@ $(function() {
 		
 		
 		// Data from MT
-		self.routeData = {};
+		self.routeData = ko.observable({values: []});
 		self.bedVariance = ko.observable();
 		self.lastUpdated = ko.observable();
 		self.maxValue = null;
@@ -152,6 +152,30 @@ $(function() {
 		
 		// JS helpers
 		self.waitTimer = null;
+		self.failed = ko.observable(false);
+		self.canControl = ko.pureComputed(function () {
+			return self.loginStateViewModel.hasPermissionKo(self.accessViewModel.permissions.CONTROL) &&
+				self.controlViewModel.isReady();
+		});
+
+		self.printerFamilies = ko.pureComputed(function () {
+			var settings = self.settingsViewModel.settings.plugins.PrusaLevelingGuide;
+			return ko.toJS(settings.printer_presets) || [];
+		});
+		self.printerFamilyOptions = ko.pureComputed(function () {
+			return self.printerFamilies().concat({key: "custom", label: "Custom commands"});
+		});
+		self.presetPreview = ko.pureComputed(function () {
+			var family = self.settingsViewModel.settings.plugins.PrusaLevelingGuide.printer_family();
+			var preset = self.printerFamilies().find(function (item) { return item.key === family; });
+			return preset ? preset.script : "";
+		});
+
+		const pluginId = "PrusaLevelingGuide";
+		const requestTimeout = 8000;
+		const preheatTimeout = 15 * 60 * 1000;
+		const roundTimeout = 330 * 1000;
+		var heaters = [];
 		
 		self.switchToTable = function () {
 			self.viewType("table");
@@ -163,13 +187,19 @@ $(function() {
 		// initialization
 		self.onStartupComplete = function () {
 
+			self.canvas = document.getElementById("PrusaLevelingGuide-bedLayout");
+			self.ctx = self.canvas.getContext("2d");
+			self.ctx.font = '900 18px "Font Awesome 5 Free"';
 			self.heatbedImage = new Image();
-			self.heatbedImage.onload = () => {
-				self.ctx.clearRect(0, 0, dimensions.x, dimensions.y);
-				// draw the heatbed image
-				self.ctx.drawImage(self.heatbedImage, 50, 0);
+			self.heatbedImage.onload = function () {
+				if (self.routeData().values.length) {
+					self.updateBedValues();
+				} else {
+					self.drawBed();
+				}
 			};
-			self.heatbedImage.src = 'plugin/PrusaLevelingGuide/static/img/photo_heatbed.png';
+			self.heatbedImage.src = OctoPrint.getBlueprintUrl(pluginId) + 'static/img/photo_heatbed.png';
+			self.routeData.subscribe(self.updateBedValues);
 
 			// populate available profiles in dropdown
 			self.availableProfiles(self.settingsViewModel.temperature_profiles());
@@ -246,25 +276,7 @@ $(function() {
 				self.updateBedValues();
 			})
 			
-			// fetch initial object
-			$('#refreshBtn i').addClass('fa-spin');
-			OctoPrint.simpleApiGet("PrusaLevelingGuide")
-				.done(function(response) {
-					$('#refreshBtn i').removeClass('fa-spin');
-					// create an observable from the GET response
-					self.routeData = ko.observable(response);
-					
-					if (response.values.length) {
-						self.updateBedValues();
-					}
-					
-					// subscribe to the observable to populate values on the DOM
-					self.routeData.subscribe(self.updateBedValues);
-				});
-
-			self.canvas = document.getElementById("PrusaLevelingGuide-bedLayout");
-			self.ctx = self.canvas.getContext("2d");
-			self.ctx.font = '900 18px "Font Awesome 5 Free"';
+			self.refreshFromAPI();
 		}
  
  		self.convertToDecimalTurns = function (value) {
@@ -286,6 +298,13 @@ $(function() {
 			}
 		}
 
+		self.drawBed = function () {
+			self.ctx.clearRect(0, 0, dimensions.x, dimensions.y);
+			if (self.heatbedImage.complete && self.heatbedImage.naturalWidth) {
+				self.ctx.drawImage(self.heatbedImage, 50, 0);
+			}
+		};
+
 		// Update the DOM with bed values from the API
 		self.updateBedValues = function () {
 			var data = self.routeData();
@@ -300,14 +319,14 @@ $(function() {
 
 			
 			let maxValue = 0;
-			for (i = 0; i < data.values.length; i++) {
+			for (let i = 0; i < data.values.length; i++) {
 				if (Math.abs(data.values[i]) > maxValue) {
 					maxValue = Math.abs(data.values[i]);
 				}
 			}
 			
 			var newBedValues = [];
-			for (i = 0; i < data.values.length; i++) {
+			for (let i = 0; i < data.values.length; i++) {
 				let valueColor = perc2color(Math.abs(data.values[i]), maxValue, 0);
 				$('.bedvalue-' + i).css('border', '1px solid ' + valueColor);
 				
@@ -348,9 +367,7 @@ $(function() {
 				
 			}
 
-			// draw the value to the canvas
-			// trigger onload of heatbedimage to clear the canvas and repaint the image
-			self.heatbedImage.dispatchEvent(new Event('load'));
+			self.drawBed();
 			canvasLocations.forEach((location, i) => {
 				let valueColor = perc2color(Math.abs(data.values[i]), maxValue, 0);
 				self.ctx.beginPath();
@@ -388,126 +405,183 @@ $(function() {
 
 		}
 		
+		function requestError(error, fallback) {
+			return (error.responseJSON && error.responseJSON.message) || error.message || fallback;
+		}
+
 		self.refreshFromAPI = function () {
 			$('#refreshBtn i').addClass('fa-spin');
-			OctoPrint.simpleApiGet("PrusaLevelingGuide")
-				.done(function(response) {
-					self.routeData(response);
-					$('#refreshBtn i').removeClass('fa-spin');
-				});
-		}
-		
-		// actually send the configured leveling command
-		self.sendLevelCommand = function () {
-			// This is so fast we probably never see the status
-			self.currentStatus('Sending mesh level gcode');
-			levelGcode = self.currentSettings.mesh_gcode();
-
-			// Send the configured gcode
-			OctoPrint.control.sendGcode(levelGcode.split("\n"));
-			
-			self.currentStatus('Waiting for mesh level to complete');
-			
-			// Create a timer to check the route for updated mesh values
-			self.waitTimer = setInterval(function () {
-				OctoPrint.simpleApiGet("PrusaLevelingGuide")
-				.done(function(response) {
-					
-					if (self.routeData().last_result != response.last_result) {
-						// If we actually have new data, we are waiting to continue adjustment
-						self.currentStatus('Results received; make adjustments now.  When ready, click continue below.');
-						
-						// move the extruder out of the way to make adjustments
-						OctoPrint.control.sendGcode(self.currentSettings.move_gcode());
-						self.isPaused(true);
-						
-						// We should always have a timer handle, but we'll check to be safe
-						if (self.waitTimer) {
-							clearInterval(self.waitTimer);
-							self.waitTimer = null;
-						}
-						
-						// Update the route data, which triggers the observable subscribe and calls updateBedValues
-						self.routeData(response);
+			return OctoPrint.simpleApiGet(pluginId, {timeout: requestTimeout})
+				.done(function (response) {
+					if (!self.isRunning()) self.routeData(response);
+				})
+				.fail(function (error) {
+					if (!self.isRunning()) {
+						self.currentStatus(requestError(error, 'Could not load the last mesh.'));
 					}
-				});
-			}, 2000); // Check every 2 seconds
-		}
-		
-		// This is called when the user clicks finished and finishes up the adjustment proocess
-		self.finishedLeveling = function () {
-			self.currentStatus('Idle');
-			self.isRunning(false);
-			self.isPaused(false);
-			// If we were preheated, we better disable it
-			if (self.enablePreheat()) {
-				self.temperatureViewModel.setTargetToZero(self.temperatureViewModel.tools()[0]);
-				self.temperatureViewModel.setTargetToZero(self.temperatureViewModel.bedTemp);
+				})
+				.always(function () { $('#refreshBtn i').removeClass('fa-spin'); });
+		};
+
+		function setHeaterTarget(heater, target) {
+			const key = heater.key();
+			if (key === "bed") {
+				return OctoPrint.printer.setBedTargetTemperature(target, {timeout: requestTimeout});
 			}
+			return OctoPrint.printer.setToolTargetTemperatures({[key]: target}, {timeout: requestTimeout});
 		}
 
-		// This begins the process of adjusting
-		self.beginAdjustment = function() {
-			// save the current settings
-			self.settingsViewModel.saveData();
-			
-			self.isRunning(true);
-			
-			// If we should prehead
-			if (self.enablePreheat()) {
+		async function clearPreheat() {
+			const results = await Promise.allSettled(heaters.map(function (heater) {
+				return setHeaterTarget(heater, 0);
+			}));
+			heaters = heaters.filter(function (_, index) {
+				return results[index].status === "rejected";
+			});
+			return heaters.length === 0;
+		}
 
-				if (!self.enablePreheatBed() && !self.enablePreheatNozzle()) {
-					self.isRunning(false);
-					self.currentStatus('Preheating selected, but preheating nozzle and bed disabled');
-					return;
-				}
-
-				// Filter the available temperature profiles and find the selected one
-				var profile = self.availableProfiles().filter(function (obj) {
-					return obj.name == self.selectedProfile()
-				});
-
-				if (profile.length) {
-					profile = profile[0];
-				}
-				else {
-					// If for some strange reason we can't find the profile, error and exit
-					console.error('could not find selected profile');
-					self.isRunning(false);
-					self.currentStatus('Idle');
-					return;
-				}
-				
-				// Set the bed and extruder temperatures from the profile
-
-				if (self.enablePreheatNozzle()) {
-					self.temperatureViewModel.setTargetFromProfile(self.temperatureViewModel.tools()[0], profile);
-				}
-				if (self.enablePreheatBed()) {
-					self.temperatureViewModel.setTargetFromProfile(self.temperatureViewModel.bedTemp, profile);
-				}
-				
-				self.currentStatus('Preheating');
-				// check if we are preheated
-				
-				// Set a timer to check for being done preheating
-				var timer = setInterval(function () {
-					// Check if we're preheated
-
-					if ((!self.enablePreheatNozzle() || self.temperatureViewModel.tools()[0].actual() >= profile.extruder) &&
-						(!self.enablePreheatBed() || self.temperatureViewModel.bedTemp.actual() >= profile.bed)) {
-							// we are preheated!
-							self.sendLevelCommand();
-							clearInterval(timer);
-						}
-				}, 3000); // check every 3 seconds
-				
+		async function recover(error) {
+			self.failed(true);
+			const message = requestError(error, 'The leveling request failed.');
+			self.currentStatus(message);
+			const cooled = await clearPreheat();
+			if (!cooled) {
+				self.currentStatus(message + ' Could not turn off preheat. Check the heater targets.');
 			}
-			else {
-				// We're not preheating, so we just send the command
-				self.sendLevelCommand();
+			self.isPaused(true);
+		}
+
+		function pollRun(runId, deadline) {
+			OctoPrint.simpleApiGet(pluginId, {timeout: requestTimeout, data: {run_id: runId}})
+				.done(function (response) {
+					if (response.status === "failed") {
+						recover(new Error(response.message));
+					} else if (response.status === "complete") {
+						self.routeData(response);
+						OctoPrint.simpleApiCommand(pluginId, "move", {run_id: runId}, {timeout: requestTimeout})
+							.done(function () {
+								self.currentStatus('Results received. Make adjustments, then click Continue.');
+								self.isPaused(true);
+							})
+							.fail(recover);
+					} else if (Date.now() >= deadline) {
+						recover(new Error('Timed out waiting for leveling results.'));
+					} else {
+						self.waitTimer = setTimeout(function () { pollRun(runId, deadline); }, 2000);
+					}
+				})
+				.fail(recover);
+		}
+
+		function sendLevelCommand() {
+			self.currentStatus('Sending mesh level G-code');
+			OctoPrint.simpleApiCommand(pluginId, "start", {}, {timeout: requestTimeout})
+				.done(function (response) {
+					self.currentStatus('Waiting for mesh level to complete');
+					pollRun(response.run_id, Date.now() + roundTimeout);
+				})
+				.fail(recover);
+		}
+
+		self.continueAdjustment = function () {
+			if (!self.isPaused() || !self.canControl()) return;
+			if (self.failed()) {
+				self.beginAdjustment();
+			} else {
+				self.isPaused(false);
+				sendLevelCommand();
 			}
 		};
+
+		self.finishedLeveling = async function () {
+			if (!self.isPaused()) return;
+			self.isPaused(false);
+			clearTimeout(self.waitTimer);
+			if (!await clearPreheat()) {
+				self.failed(true);
+				self.currentStatus('Could not turn off preheat. Check the heater targets, then click Finished to retry.');
+				self.isPaused(true);
+				return;
+			}
+			self.currentStatus('Idle');
+			self.failed(false);
+			self.isRunning(false);
+		};
+
+		self.beginAdjustment = async function () {
+			if (!self.canControl() || (self.isRunning() && !self.isPaused())) return;
+			self.isRunning(true);
+			self.isPaused(false);
+			self.failed(false);
+
+			const access = self.accessViewModel.permissions;
+			if (self.loginStateViewModel.hasPermission(access.SETTINGS)) {
+				const settings = self.currentSettings;
+				self.settingsViewModel.saveData({plugins: {PrusaLevelingGuide: {
+					enable_preheat: settings.enable_preheat(),
+					enable_preheat_nozzle: settings.enable_preheat_nozzle(),
+					enable_preheat_bed: settings.enable_preheat_bed(),
+					selected_profile: settings.selected_profile(),
+					selected_view: settings.selected_view(),
+					view_type: settings.view_type()
+				}}});
+			}
+
+			try {
+				if (heaters.length && !await clearPreheat()) {
+					throw new Error('Could not reset the previous preheat targets.');
+				}
+				if (!self.enablePreheat()) {
+					sendLevelCommand();
+					return;
+				}
+
+				const profile = self.availableProfiles().find(function (item) {
+					return item.name === self.selectedProfile();
+				});
+				if (!profile) throw new Error('Select a preheat profile.');
+				const targets = [];
+				if (self.enablePreheatNozzle()) {
+					targets.push({heater: self.temperatureViewModel.tools()[0], target: profile.extruder});
+				}
+				if (self.enablePreheatBed()) {
+					targets.push({heater: self.temperatureViewModel.bedTemp, target: profile.bed});
+				}
+				if (!targets.length || targets.some(function (item) {
+					return !item.heater || !Number.isFinite(item.target) || item.target < 0;
+				})) {
+					throw new Error('Select an available heater for preheat.');
+				}
+
+				self.currentStatus('Preheating');
+				// Even an HTTP failure can follow a successfully dispatched heater command.
+				heaters = targets.map(function (item) { return item.heater; });
+				const results = await Promise.allSettled(targets.map(function (item) {
+					return setHeaterTarget(item.heater, item.target);
+				}));
+				if (results.some(function (result) { return result.status === "rejected"; })) {
+					throw new Error('Could not set the preheat targets.');
+				}
+
+				const deadline = Date.now() + preheatTimeout;
+				function checkPreheat() {
+					if (!self.canControl()) {
+						recover(new Error('The printer became unavailable during preheat.'));
+					} else if (targets.every(function (item) { return item.heater.actual() >= item.target; })) {
+						sendLevelCommand();
+					} else if (Date.now() >= deadline) {
+						recover(new Error('Timed out waiting for preheat.'));
+					} else {
+						self.waitTimer = setTimeout(checkPreheat, 3000);
+					}
+				}
+				checkPreheat();
+			} catch (error) {
+				recover(error);
+			}
+		};
+
 	}
 
 	/* view model class, parameters for constructor, container to bind to
@@ -517,7 +591,7 @@ $(function() {
 	OCTOPRINT_VIEWMODELS.push({
 		construct: PrusaLevelingGuideViewModel,
 		// ViewModels your plugin depends on, e.g. loginStateViewModel, settingsViewModel, ...
-		dependencies: [ "loginStateViewModel", "settingsViewModel", "controlViewModel", "printerStateViewModel", "temperatureViewModel"],
+		dependencies: [ "loginStateViewModel", "settingsViewModel", "controlViewModel", "accessViewModel", "temperatureViewModel"],
 		// Elements to bind to, e.g. #settings_plugin_levelingguide, #tab_plugin_levelingguide, ...
 		elements: [ "#settings_plugin_PrusaLevelingGuide", "#tab_plugin_PrusaLevelingGuide" ]
 	});

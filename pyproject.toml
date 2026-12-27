@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "OctoPrint-PrusaLevelingGuide"
+version = "1.0.21.dev0"
+description = "Guides fine adjustments to a Prusa print bed using the Nylock method"
+readme = "README.md"
+requires-python = ">=3.9,<4"
+license = "AGPL-3.0-only"
+license-files = ["LICENSE"]
+authors = [{name = "Scott Rini", email = "scott@rini.net"}]
+
+[project.urls]
+Homepage = "https://github.com/jeffgregx2/OctoPrint-PrusaLevelingGuide"
+
+[project.entry-points."octoprint.plugin"]
+PrusaLevelingGuide = "octoprint_PrusaLevelingGuide"
+
+[tool.setuptools]
+packages = ["octoprint_PrusaLevelingGuide"]
+
+[tool.setuptools.package-data]
+octoprint_PrusaLevelingGuide = ["templates/*", "static/*/*"]
